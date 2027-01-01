@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ckb" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AKurdTv</title>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#16233a;--line:#cdd5df;--accent:#0b7a63;--sun:#f2b705}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111a2b;--card:#1a263b;--ink:#eef2f7;--line:#31405a;--accent:#3cc4a3}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 Vazirmatn,Tahoma,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1{margin:0 0 12px;font-size:1.8rem;border-bottom:4px solid var(--sun)}
+video,iframe{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:8px;display:block}
+input,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px;width:100%}
+button{cursor:pointer}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:12px 0}
+#list button[aria-pressed=true]{border-color:var(--accent);border-width:3px;font-weight:800}
+nav{display:flex;gap:8px;margin-bottom:12px}
+nav button[aria-pressed=true]{border-color:var(--accent);border-width:3px}
+form{display:grid;gap:8px;margin-top:20px}
+</style>
+</head>
+<body>
+<main>
+<h1>AKurdTv</h1>
+<nav id="langs"><button data-l="ckb">کوردی</button><button data-l="ar">العربية</button><button data-l="en">English</button></nav>
+<div id="screen"><video controls playsinline></video></div>
+<p id="status" aria-live="polite"></p>
+<input id="search" type="search" placeholder="گەڕان بەدوای کەناڵ" aria-label="گەڕان">
+<div id="list"></div>
+<form id="add">
+  <strong id="addTitle"></strong>
+  <input id="name" placeholder="ناوی کەناڵ" required>
+  <input id="url" type="url" dir="ltr" placeholder="https://.../live.m3u8" required>
+  <button id="addBtn"></button>
+</form>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"></script>
+<script>
+// کەناڵە گشتییەکان لێرە دابنێ تا هەموو سەردانکەرێک بیانبینێت:
+// { name: "ناوی کەناڵ", url: "https://.../live.m3u8" },
+const CHANNELS = [
+  { name: "Rudaw", url: "https://live.rudaw.net/hls/rudaw-tv/master.m3u8" },
+  { name: "Kurdistan24 (K24)", url: "https://www.kurdistan24.net/ckb/live_tv", page: true },
+  { name: "Payam TV", url: "https://www.peyam.net/live.aspx", page: true },
+  { name: "AVA Media", url: "https://www.ava.news/", page: true },
+];
+
+const $ = s => document.querySelector(s);
+let mine = [], hls = null, current = "", lang = "ckb", now = null;
+const T = {
+  ckb: { choose:"کەناڵێک هەڵبژێرە.", search:"گەڕان بەدوای کەناڵ", addTitle:"کەناڵ زیاد بکە", name:"ناوی کەناڵ", add:"زیادکردن", play:"پەخش: ", fail:" کار ناکات. لینکەکە بپشکنە.", empty:T[lang].empty },
+  ar: { choose:"اختر قناة.", search:"ابحث عن قناة", addTitle:"أضف قناة", name:"اسم القناة", add:"إضافة", play:"البث: ", fail:" لا تعمل. تحقق من الرابط.", empty:"لا توجد قنوات بعد. أضف قناة في الأسفل." },
+  en: { choose:"Choose a channel.", search:"Search channels", addTitle:"Add a channel", name:"Channel name", add:"Add", play:"Playing: ", fail:" is not working. Check the link.", empty:"No channels yet. Add one below." }
+};
+try { const l = localStorage.getItem("akurdtv-lang"); if (T[l]) lang = l; } catch {}
+try { mine = JSON.parse(localStorage.getItem("akurdtv")) || []; } catch {}
+
+function status() {
+  const t = T[lang];
+  $("#status").textContent = !now ? t.choose : now.key === "play" ? t.play + now.name : now.name + t.fail;
+}
+
+function setLang(l) {
+  lang = l;
+  const t = T[l];
+  document.documentElement.lang = l;
+  document.documentElement.dir = l === "en" ? "ltr" : "rtl";
+  $("#search").placeholder = t.search;
+  $("#search").setAttribute("aria-label", t.search);
+  $("#addTitle").textContent = t.addTitle;
+  $("#name").placeholder = t.name;
+  $("#addBtn").textContent = t.add;
+  document.querySelectorAll("#langs button").forEach(b => b.setAttribute("aria-pressed", b.dataset.l === l));
+  try { localStorage.setItem("akurdtv-lang", l); } catch {}
+  status();
+  render();
+}
+
+function play(c) {
+  if (c.page) { window.open(c.url, "_blank", "noopener"); return; }
+  current = c.url;
+  if (hls) { hls.destroy(); hls = null; }
+  const v = document.createElement("video");
+  v.controls = true; v.playsInline = true;
+  $("#screen").replaceChildren(v);
+  now = { name: c.name, key: "play" };
+  status();
+  const fail = () => { if (current !== c.url) return; now = { name: c.name, key: "fail" }; status(); };
+  v.onerror = fail;
+  if (window.Hls && Hls.isSupported() && c.url.includes(".m3u8")) {
+    hls = new Hls();
+    hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) fail(); });
+    hls.loadSource(c.url);
+    hls.attachMedia(v);
+  } else v.src = c.url;
+  v.play().catch(() => {});
+  render();
+}
+
+function render() {
+  const q = $("#search").value.trim().toLowerCase();
+  const all = [...CHANNELS, ...mine];
+  const items = all.filter(c => c.name.toLowerCase().includes(q)).map(c => {
+    const b = document.createElement("button");
+    b.textContent = c.name;
+    b.setAttribute("aria-pressed", c.url === current);
+    b.onclick = () => play(c);
+    return b;
+  });
+  $("#list").replaceChildren(...items);
+  if (!all.length) $("#list").textContent = "هێشتا هیچ کەناڵێک نییە. لە خوارەوە زیادی بکە.";
+}
+
+document.querySelectorAll("#langs button").forEach(b => b.onclick = () => setLang(b.dataset.l));
+$("#search").oninput = render;
+$("#add").onsubmit = e => {
+  e.preventDefault();
+  mine.push({ name: $("#name").value.trim(), url: $("#url").value.trim() });
+  try { localStorage.setItem("akurdtv", JSON.stringify(mine)); } catch {}
+  e.target.reset();
+  render();
+};
+setLang(lang);
+</script>
+</body>
+</html>
